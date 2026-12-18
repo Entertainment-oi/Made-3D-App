@@ -86,7 +86,7 @@
   // ───────────── Carpeta del dispositivo: showDirectoryPicker + FileSystemDirectoryHandle ─────────────
   if (typeof N.pickFolder === 'function' && typeof N.fsList === 'function') {
     (function () {
-      var READ_CHUNK = 3 * 262144;
+      var READ_CHUNK = 12 * 262144;
 
       function err(name, msg) {
         try { return new DOMException(msg || name, name); }
@@ -164,7 +164,10 @@
         var self = this;
         return Promise.resolve().then(function () {
           var r = jp(N.fsRemove(self._tree, self._id, String(name)));
-          if (!r || !r.ok) throw err((r && r.err) || 'NotAllowedError', 'No se pudo borrar ' + name);
+          if (!r || !r.ok) {
+            throw err((r && r.err) || 'NotAllowedError',
+              'No se pudo borrar ' + name + (r && r.msg ? ' (' + r.msg + ')' : ''));
+          }
         });
       };
 

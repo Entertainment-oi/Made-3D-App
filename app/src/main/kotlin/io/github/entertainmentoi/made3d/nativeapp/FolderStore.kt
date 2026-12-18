@@ -51,7 +51,8 @@ class FolderStore(private val context: Context) {
         return out
     }
 
-    private fun fail(err: String): String = JSONObject().put("ok", false).put("err", err).toString()
+    private fun fail(err: String, msg: String = ""): String =
+        JSONObject().put("ok", false).put("err", err).put("msg", msg).toString()
 
     /** ¿Sigue vigente el permiso de lectura y escritura de esa carpeta? */
     fun hasPermission(tree: String): Boolean = try {
@@ -113,10 +114,12 @@ class FolderStore(private val context: Context) {
             val found = children(tree, parentId).firstOrNull { it.name == name } ?: return fail("NotFoundError")
             if (DocumentsContract.deleteDocument(cr, docUri(tree, found.id))) {
                 JSONObject().put("ok", true).toString()
-            } else fail("NotAllowedError")
+            } else {
+                fail("NotAllowedError", "el proveedor de archivos no permitió borrarlo")
+            }
         } catch (e: Exception) {
             Log.w(Config.TAG, "fs remove: ${e.message}")
-            fail("NotAllowedError")
+            fail("NotAllowedError", e.javaClass.simpleName + ": " + (e.message ?: ""))
         }
     }
 
