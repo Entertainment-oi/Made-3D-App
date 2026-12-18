@@ -61,6 +61,9 @@ class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     val folders: FolderStore by lazy { FolderStore(applicationContext) }
     private var pendingTreeToken = -1
+    private var folderResultReady = false
+    private var folderResultToken = -1
+    private var folderResultJson: String? = null
     private var busy = false
     private var lastCheckAt = 0L
     private var declinedId: String? = null
@@ -105,6 +108,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        deliverFolderResult()
         if (store.hasSnapshot() && !busy) checkForUpdate()
     }
 
@@ -158,7 +162,9 @@ class MainActivity : Activity() {
                     toast("No se pudo usar esa carpeta. Prueba con otra dentro de Documentos.")
                 }
             }
-            sendFolderResult(token, json)
+            folderResultToken = token
+            folderResultJson = json
+            folderResultReady = true
         }
         if (requestCode == REQ_FILE) {
             val cb = fileCallback
@@ -244,6 +250,17 @@ class MainActivity : Activity() {
         webView.evaluateJavascript("window.__made3dFolderResult&&window.__made3dFolderResult($token,$arg)", null)
     }
 
+    /** El resultado se entrega al volver a primer plano, cuando el WebView ya está activo otra vez. */
+    private fun deliverFolderResult() {
+        if (!folderResultReady || !::webView.isInitialized) return
+        val token = folderResultToken
+        val json = folderResultJson
+        folderResultReady = false
+        folderResultToken = -1
+        folderResultJson = null
+        webView.post { sendFolderResult(token, json) }
+    }
+
     // ───────────────────────── WebView ─────────────────────────
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -323,14 +340,16 @@ class MainActivity : Activity() {
             if (filePathCallback == null) return false
             fileCallback?.onReceiveValue(null)
             fileCallback = filePathCallback
-            val created: Intent? = try {
-                fileChooserParams?.createIntent()
-            } catch (_: Exception) {
-                null
-            }
-            val intent = created ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+            // Selector propio: el que arma el WebView filtra por extensión y esconde .made3d, .fbx, etc.
+            val accept = fileChooserParams?.acceptTypes?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+            val mimeOnly = accept.isNotEmpty() && accept.all { it.contains('/') && !it.startsWith('.') }
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
+                if (mimeOnly) putExtra(Intent.EXTRA_MIME_TYPES, accept.toTypedArray())
+                if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
             }
             return try {
                 startActivityForResult(intent, REQ_FILE)
