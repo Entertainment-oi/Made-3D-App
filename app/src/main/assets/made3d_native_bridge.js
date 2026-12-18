@@ -1,7 +1,8 @@
 /* Inyectado por la app Android en el HTML de la web, antes de cualquier otro script.
    1) Intercepta descargas <a download href="blob:|data:"> y las guarda en Descargas vía Made3DNative.
    2) Registra en logcat si el WebView expone WebGPU y WebGL2.
-   3) Define window.showDirectoryPicker (carpeta del dispositivo) sobre el selector nativo de Android. */
+   3) Define window.showDirectoryPicker (carpeta del dispositivo) sobre el selector nativo de Android.
+   4) Emite progreso real (0-100% y bytes reales) a window.__made3dNativeProgress con bloques rápidos. */
 (function () {
   'use strict';
   var N = window.Made3DNative;
@@ -9,8 +10,19 @@
   window.__made3dNativeShim = true;
 
   function log(m) { try { N.log(String(m)); } catch (e) {} }
+  function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
 
-  var CHUNK = 3 * 262144; // múltiplo de 3 bytes: cada trozo en base64 es independiente
+  function emitProgress(kind, name, done, total) {
+    try {
+      var cb = window.__made3dNativeProgress;
+      if (typeof cb !== 'function') return;
+      var pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+      cb({ kind: kind, name: name || '', done: done, total: total, pct: pct });
+    } catch (e) {}
+  }
+
+  // Bloques de 1.5 MB (múltiplo de 3 bytes) para acelerar transferencias grandes sin saturar JNI.
+  var CHUNK = 3 * 524288;
 
   function safeName(n) {
     n = String(n || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
@@ -36,14 +48,24 @@
   }
 
   async function saveBlob(blob, name) {
+    var total = blob.size || 0;
     var id = N.beginSave(name, blob.type || '');
     if (id < 0) throw new Error('beginSave');
+    emitProgress('download', name, 0, total);
+    var lastYield = Date.now();
     try {
-      for (var off = 0; off < blob.size; off += CHUNK) {
-        var b64 = await readChunk(blob.slice(off, Math.min(off + CHUNK, blob.size)));
+      for (var off = 0; off < total; off += CHUNK) {
+        var end = Math.min(off + CHUNK, total);
+        var b64 = await readChunk(blob.slice(off, end));
         if (!N.appendSave(id, b64)) throw new Error('appendSave');
+        emitProgress('download', name, end, total);
+        if (Date.now() - lastYield >= 36 && end < total) {
+          await tick();
+          lastYield = Date.now();
+        }
       }
       N.endSave(id, true);
+      emitProgress('download', name, total, total);
     } catch (e) {
       try { N.endSave(id, false); } catch (e2) {}
       throw e;
@@ -86,14 +108,13 @@
   // ───────────── Carpeta del dispositivo: showDirectoryPicker + FileSystemDirectoryHandle ─────────────
   if (typeof N.pickFolder === 'function' && typeof N.fsList === 'function') {
     (function () {
-      var READ_CHUNK = 12 * 262144;
+      var READ_CHUNK = 3 * 699050; // ~2 MB (múltiplo de 3)
 
       function err(name, msg) {
         try { return new DOMException(msg || name, name); }
         catch (e) { var x = new Error(msg || name); x.name = name; return x; }
       }
       function jp(s) { try { return s == null ? null : JSON.parse(s); } catch (e) { return null; } }
-      function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
 
       function b64ToBytes(s) {
         var bin = atob(s), n = bin.length, u = new Uint8Array(n);
@@ -193,6 +214,9 @@
       FileHandle.prototype.getFile = async function () {
         var parts = [], off = 0;
         var st = jp(N.fsStat(this._tree, this._id));
+        var total = (st && st.size) || 0;
+        var lastYield = Date.now();
+        if (total > 1024 * 1024) emitProgress('read', this.name, 0, total);
         for (;;) {
           var b64 = N.fsRead(this._tree, this._id, off, READ_CHUNK);
           if (b64 == null) throw err('NotReadableError', 'No se pudo leer ' + this.name);
@@ -200,8 +224,12 @@
           var u8 = b64ToBytes(b64);
           parts.push(u8);
           off += u8.length;
+          if (total > 1024 * 1024) emitProgress('read', this.name, Math.min(off, total), total);
           if (u8.length < READ_CHUNK) break;
-          await tick();
+          if (Date.now() - lastYield >= 36) {
+            await tick();
+            lastYield = Date.now();
+          }
         }
         return new File(parts, this.name, {
           lastModified: (st && st.modified) || Date.now(),
@@ -209,8 +237,9 @@
         });
       };
 
-      function Writable(sid) {
+      function Writable(sid, name) {
         this._sid = sid;
+        this._name = name || '';
         this._done = false;
         this._pos = 0;
         this._q = Promise.resolve();
@@ -236,11 +265,21 @@
           data = chunk.data;
         }
         var blob = this._toBlob(data);
-        for (var off = 0; off < blob.size; off += CHUNK) {
-          var b64 = await readChunk(blob.slice(off, Math.min(off + CHUNK, blob.size)));
+        var total = blob.size || 0;
+        var report = total > 512 * 1024;
+        var lastYield = Date.now();
+        if (report) emitProgress('write', this._name, 0, total);
+        for (var off = 0; off < total; off += CHUNK) {
+          var end = Math.min(off + CHUNK, total);
+          var b64 = await readChunk(blob.slice(off, end));
           if (!N.fsWrite(this._sid, b64)) throw err('NotAllowedError', 'Falló la escritura');
+          if (report) emitProgress('write', this._name, end, total);
+          if (Date.now() - lastYield >= 36 && end < total) {
+            await tick();
+            lastYield = Date.now();
+          }
         }
-        this._pos += blob.size;
+        this._pos += total;
       };
       Writable.prototype.write = function (chunk) {
         var self = this;
@@ -272,7 +311,7 @@
           if (opts && opts.keepExistingData) throw err('NotSupportedError', 'keepExistingData no soportado');
           var sid = N.fsOpenWrite(self._tree, self._id);
           if (sid < 0) throw err('NotAllowedError', 'No se pudo abrir ' + self.name + ' para escribir');
-          return new Writable(sid);
+          return new Writable(sid, self.name);
         });
       };
 

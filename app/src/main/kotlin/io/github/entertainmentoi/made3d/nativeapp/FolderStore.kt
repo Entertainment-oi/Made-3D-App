@@ -9,6 +9,7 @@ import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.OutputStream
 
 /**
@@ -17,6 +18,10 @@ import java.io.OutputStream
  * Todos los métodos devuelven texto JSON o valores simples; nunca lanzan excepciones.
  */
 class FolderStore(private val context: Context) {
+
+    private companion object {
+        const val WRITE_BUFFER_SIZE = 256 * 1024
+    }
 
     private val cr get() = context.contentResolver
     private val writes = HashMap<Int, OutputStream>()
@@ -140,6 +145,7 @@ class FolderStore(private val context: Context) {
 
     /** Un trozo del archivo en base64 (null si falla). */
     fun read(tree: String, id: String, offset: Long, len: Int): String? {
+        if (len <= 0) return ""
         return try {
             val uri = docUri(tree, id)
             val buf = ByteArray(len)
@@ -183,10 +189,11 @@ class FolderStore(private val context: Context) {
     /** Abre el archivo para escribir desde cero. Devuelve un id de sesión, o -1. */
     fun openWrite(tree: String, id: String): Int {
         return try {
-            val out = cr.openOutputStream(docUri(tree, id), "wt") ?: return -1
+            val rawOut = cr.openOutputStream(docUri(tree, id), "wt") ?: return -1
+            val buffered = BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE)
             synchronized(writes) {
                 val sid = nextWriteId++
-                writes[sid] = out
+                writes[sid] = buffered
                 sid
             }
         } catch (e: Exception) {
@@ -210,11 +217,15 @@ class FolderStore(private val context: Context) {
         val out = synchronized(writes) { writes.remove(sid) } ?: return false
         return try {
             out.flush()
-            out.close()
             true
         } catch (e: Exception) {
             Log.w(Config.TAG, "fs closeWrite: ${e.message}")
             false
+        } finally {
+            try {
+                out.close()
+            } catch (_: Exception) {
+            }
         }
     }
 

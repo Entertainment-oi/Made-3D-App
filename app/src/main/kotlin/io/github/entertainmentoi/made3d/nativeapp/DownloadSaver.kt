@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -15,6 +16,10 @@ import java.io.OutputStream
 class DownloadSaver(private val context: Context) {
 
     class Session(val out: OutputStream, val uri: Uri?, val file: File?, val name: String)
+
+    private companion object {
+        const val BUFFER_SIZE = 256 * 1024
+    }
 
     private fun safeName(raw: String): String {
         val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().trim('.')
@@ -49,8 +54,12 @@ class DownloadSaver(private val context: Context) {
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return null
-                val out = context.contentResolver.openOutputStream(uri) ?: return null
-                Session(out, uri, null, name)
+                val rawOut = context.contentResolver.openOutputStream(uri)
+                if (rawOut == null) {
+                    try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                    return null
+                }
+                Session(BufferedOutputStream(rawOut, BUFFER_SIZE), uri, null, name)
             } else {
                 @Suppress("DEPRECATION")
                 val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -63,7 +72,7 @@ class DownloadSaver(private val context: Context) {
                     f = File(dir, "$base ($i)$ext")
                     i++
                 }
-                Session(FileOutputStream(f), null, f, f.name)
+                Session(BufferedOutputStream(FileOutputStream(f), BUFFER_SIZE), null, f, f.name)
             }
         } catch (e: Exception) {
             android.util.Log.e(Config.TAG, "DownloadSaver.open: ${e.message}")
@@ -77,9 +86,9 @@ class DownloadSaver(private val context: Context) {
         if (s.uri != null) {
             if (ok) {
                 val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                context.contentResolver.update(s.uri, values, null, null)
+                try { context.contentResolver.update(s.uri, values, null, null) } catch (_: Exception) {}
             } else {
-                context.contentResolver.delete(s.uri, null, null)
+                try { context.contentResolver.delete(s.uri, null, null) } catch (_: Exception) {}
             }
         } else if (s.file != null) {
             if (ok) {

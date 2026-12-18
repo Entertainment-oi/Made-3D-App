@@ -105,7 +105,10 @@ class NativeBridge(activity: MainActivity) {
     fun appendSave(id: Int, base64: String): Boolean {
         val s = synchronized(sessions) { sessions[id] } ?: return false
         return try {
-            s.out.write(Base64.decode(base64, Base64.DEFAULT))
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            synchronized(s) {
+                s.out.write(bytes)
+            }
             true
         } catch (e: Exception) {
             Log.e(Config.TAG, "appendSave: ${e.message}")
@@ -116,7 +119,13 @@ class NativeBridge(activity: MainActivity) {
     @JavascriptInterface
     fun endSave(id: Int, ok: Boolean) {
         val s = synchronized(sessions) { sessions.remove(id) } ?: return
-        saver.finish(s, ok)
+        try {
+            synchronized(s) {
+                saver.finish(s, ok)
+            }
+        } catch (e: Exception) {
+            Log.e(Config.TAG, "endSave: ${e.message}")
+        }
         val a = ref.get() ?: return
         a.runOnUiThread {
             a.toast(if (ok) "Guardado en Descargas: ${s.name}" else "No se pudo guardar ${s.name}")
