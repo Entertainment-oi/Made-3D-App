@@ -1,5 +1,11 @@
 package io.github.entertainmentoi.made3d.nativeapp
 
+import android.Manifest
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Base64
 import android.util.Log
@@ -35,6 +41,59 @@ class NativeBridge(activity: MainActivity) {
 
     @JavascriptInterface
     fun getWebVersion(): String = ref.get()?.currentWebVersion() ?: ""
+
+    // ───────────── Recordatorios de Racha (100 % local, sin servidor) ─────────────
+
+    @JavascriptInterface
+    fun scheduleStreakNotification(delayMs: Double, title: String, body: String) {
+        val a = ref.get() ?: return
+        val appCtx = a.applicationContext
+        val safeDelay = delayMs.toLong().coerceAtLeast(60_000L)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            appCtx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            a.runOnUiThread { a.requestNotificationPermission() }
+        }
+
+        try {
+            StreakNotificationReceiver.ensureChannel(appCtx)
+            val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(appCtx, StreakNotificationReceiver::class.java).apply {
+                putExtra(StreakNotificationReceiver.EXTRA_TITLE, title)
+                putExtra(StreakNotificationReceiver.EXTRA_BODY, body)
+            }
+            val pending = PendingIntent.getBroadcast(
+                appCtx,
+                StreakNotificationReceiver.REQ_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = System.currentTimeMillis() + safeDelay
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+        } catch (e: Exception) {
+            Log.e(Config.TAG, "scheduleStreakNotification: ${e.message}")
+        }
+    }
+
+    @JavascriptInterface
+    fun cancelStreakNotification() {
+        val a = ref.get() ?: return
+        val appCtx = a.applicationContext
+        try {
+            val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(appCtx, StreakNotificationReceiver::class.java)
+            val pending = PendingIntent.getBroadcast(
+                appCtx,
+                StreakNotificationReceiver.REQ_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.cancel(pending)
+        } catch (e: Exception) {
+            Log.e(Config.TAG, "cancelStreakNotification: ${e.message}")
+        }
+    }
 
     // ───────────── Carpeta del dispositivo (la web la ve como showDirectoryPicker) ─────────────
 

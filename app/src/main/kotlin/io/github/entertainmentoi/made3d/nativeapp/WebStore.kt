@@ -6,7 +6,13 @@ import java.io.File
 
 data class FileEntry(val path: String, val sha256: String, val size: Long)
 
-data class AppManifest(val id: String, val files: List<FileEntry>, val raw: String) {
+data class AppManifest(
+    val id: String,
+    val files: List<FileEntry>,
+    val raw: String,
+    val commit: String = "",
+    val generatedAt: String = ""
+) {
     companion object {
         fun parse(raw: String): AppManifest {
             val obj = JSONObject(raw)
@@ -19,7 +25,13 @@ data class AppManifest(val id: String, val files: List<FileEntry>, val raw: Stri
                 list.add(FileEntry(path, f.getString("sha256").lowercase(), f.getLong("size")))
             }
             require(list.any { it.path == "index.html" }) { "El manifiesto no incluye index.html" }
-            return AppManifest(obj.getString("id"), list, raw)
+            return AppManifest(
+                id = obj.getString("id"),
+                files = list,
+                raw = raw,
+                commit = obj.optString("commit", "").trim(),
+                generatedAt = obj.optString("generatedAt", "").trim()
+            )
         }
 
         fun isSafePath(p: String): Boolean =
@@ -37,7 +49,7 @@ class WebStore(context: Context) {
     fun hasSnapshot(): Boolean = manifestFile.isFile && File(currentDir, "index.html").isFile
 
     fun currentManifest(): AppManifest? = try {
-        if (manifestFile.isFile) AppManifest.parse(manifestFile.readText()) else null
+        if (manifestFile.isFile) AppManifest.parse(manifestFile.readText(Charsets.UTF_8)) else null
     } catch (_: Exception) {
         null
     }

@@ -101,6 +101,7 @@ class MainActivity : Activity() {
         setContentView(root)
         applyImmersive()
         requestLegacyStoragePermission()
+        requestNotificationPermission()
 
         if (store.hasSnapshot()) loadApp() else firstRun()
     }
@@ -220,6 +221,14 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_STORAGE)
+        }
+    }
+
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
     }
 
@@ -707,5 +716,6 @@ class MainActivity : Activity() {
         private const val REQ_FILE = 1001
         private const val REQ_STORAGE = 1002
         private const val REQ_TREE = 1003
+        private const val REQ_NOTIF = 1004
     }
 }
